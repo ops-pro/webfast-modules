@@ -282,7 +282,7 @@ impl Challenge {
                 let mut response = Response::new(webfast_core::body::empty());
                 *response.status_mut() = StatusCode::FOUND;
                 let target = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
-                if let Ok(location) = HeaderValue::from_str(target) {
+                if let Ok(location) = HeaderValue::from_bytes(target.as_bytes()) {
                     response.headers_mut().insert(header::LOCATION, location);
                 }
                 set_cookie(&mut response, &cookie, asking.valid, conn.tls);
@@ -326,7 +326,7 @@ impl Challenge {
         );
         headers.insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        if let Ok(id) = HeaderValue::from_str(&request_id) {
+        if let Ok(id) = HeaderValue::from_bytes(request_id.as_bytes()) {
             headers.insert("x-request-id", id);
         }
         if page.hashed_script_only() {

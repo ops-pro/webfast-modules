@@ -533,8 +533,8 @@ pub fn compile(rules: &[Sourced], mode: Mode, exclusions: &[ExclusionConfig]) ->
         for (name, value) in &rule.header {
             let name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|_| anyhow!("rule {of}: invalid header name {name:?}"))?;
-            let value =
-                HeaderValue::from_str(value).map_err(|_| anyhow!("rule {of}: invalid header value {value:?}"))?;
+            let value = HeaderValue::from_bytes(value.as_bytes())
+                .map_err(|_| anyhow!("rule {of}: invalid header value {value:?}"))?;
             if !header_names.contains(&name) {
                 header_names.push(name.clone());
             }

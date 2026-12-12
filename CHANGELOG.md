@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Built with `http` 1.6, which refuses a header value beyond ASCII made from a string: the modules
+make theirs from bytes where the text is not their own, so nothing changes for a configuration.
+
+- The request filter: a rule's `header` value beyond ASCII loads as before (with `http` 1.6 it
+  would have been an error at start).
+- The browser challenge: the `Location` of its redirect and the `x-request-id` it copies are kept
+  when they hold bytes beyond ASCII.
+- The dependencies at their newest compatible versions (rustls 0.23.49, hyper 1.13.1, tokio
+  1.54.2, zstd with libzstd 1.6.0 among them); the core is webfast 0.1.11's, at dev-ci 2351fd3.
+
 ## 0.1.4 — 2026-11-11
 
 The request filter's lines under webfast's log policy (webfast's docs/logging.md, step 3): a
