@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 — 2026-12-12
 
 Built with `http` 1.6, which refuses a header value beyond ASCII made from a string: the modules
 make theirs from bytes where the text is not their own, so nothing changes for a configuration.
