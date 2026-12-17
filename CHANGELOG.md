@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 — 2026-12-17
 
 The request filter: two requests of 64 KiB that each took seconds of a processor, one of them a
 gigabyte of memory, take milliseconds. Found by measuring what one request can cost the built-in
