@@ -62,8 +62,10 @@ pub(super) struct Buffers {
     /// A plan's clean values, a separator between them, and where each is (`run_concat`).
     concat: String,
     segments: Vec<Segment>,
-    /// The name of the value a hit in `concat` was found in.
+    /// The names of the values a hit in `concat` may be found in, one after another, and where
+    /// each ends: as many of the target's values as the hits so far have needed.
     name_buf: String,
+    name_ends: Vec<u32>,
 }
 
 /// One value's place in `Buffers::concat`, and which of the target's values it is.
@@ -128,6 +130,7 @@ struct Scratch<'a> {
     concat: &'a mut String,
     segments: &'a mut Vec<Segment>,
     name_buf: &'a mut String,
+    name_ends: &'a mut Vec<u32>,
 }
 
 /// `sub`, a slice of `whole`, as its range in `whole`.
@@ -534,6 +537,7 @@ impl Evaluation {
                 concat,
                 segments,
                 name_buf,
+                name_ends,
                 ..
             } = &mut *buffers;
             let fixed = if which == Plans::ResponseBody {
@@ -579,6 +583,7 @@ impl Evaluation {
                 concat,
                 segments,
                 name_buf,
+                name_ends,
             };
             let plans = &compiled.phases[phase.index()];
             let (ordinary, anomalies) = plans.split_at(compiled.anomalies_from[phase.index()]);
@@ -1001,8 +1006,10 @@ impl Evaluation {
     }
 
     /// The automaton once over the plan's clean values, gathered with a separator no pattern
-    /// has: a hit is placed in its value, whose name is found again by walking to it (hits are
-    /// rare; the walk is not).
+    /// has: a hit is placed in its value, whose name is found by walking the values to it (hits
+    /// are rare; the walk is not). The names walked past are kept, and a hit further on walks to
+    /// its value and as far again: a request with a hit in every value pays for one walk over
+    /// its values a few times, not for one walk a value.
     #[allow(clippy::too_many_arguments)]
     fn run_concat(
         &mut self,
@@ -1020,31 +1027,37 @@ impl Evaluation {
             segments,
             tested,
             name_buf,
+            name_ends,
             ..
         } = &mut *scratch;
         let all = (1u64 << g.chains.len()) - 1;
         let mut current: Option<u32> = None;
+        name_buf.clear();
+        name_ends.clear();
         for found in automaton.find_overlapping_iter(concat.as_str()) {
             let at = segments.partition_point(|s| (s.end as usize) < found.start());
             let segment = segments[at];
             let value = &concat[segment.start as usize..segment.end as usize];
             let range = found.start() - segment.start as usize..found.end() - segment.start as usize;
+            let index = segment.index as usize;
             if current != Some(segment.index) {
                 current = Some(segment.index);
                 tested.clear();
-                name_buf.clear();
-                let mut k = segment.index;
-                for_each_value(input, fixed, g, anomalies, &mut |name, _| {
-                    if k == 0 {
+                if index >= name_ends.len() {
+                    let upto = (index + 1).max(2 * name_ends.len());
+                    name_buf.clear();
+                    name_ends.clear();
+                    for_each_value(input, fixed, g, anomalies, &mut |name, _| {
                         name_buf.push_str(name.unwrap_or(""));
-                        name_buf.push('\0');
-                        return false;
-                    }
-                    k -= 1;
-                    true
-                });
+                        name_ends.push(name_buf.len() as u32);
+                        name_ends.len() < upto
+                    });
+                }
             }
-            let name = name_buf.strip_suffix('\0');
+            let name = name_ends.get(index).map(|&end| {
+                let start = index.checked_sub(1).map_or(0, |before| name_ends[before]);
+                &name_buf[start as usize..end as usize]
+            });
             for &(chain, rule) in &g.pattern_rules[found.pattern().as_usize()] {
                 if all & (1 << chain) != 0 {
                     self.candidate(
@@ -1362,20 +1375,40 @@ fn json_strings(value: &serde_json::Value, f: &mut dyn FnMut(Option<&str>, &str)
     }
 }
 
-/// The suffixes of a file name after each dot, and each inner segment: `a.php.jpg` gives
-/// `php.jpg`, `jpg` and `php`.
+/// The most of a suffix that is a value: an extension is at its start, and these bytes say what
+/// follows it.
+const SUFFIX_MAX: usize = 64;
+
+/// The extensions of a file name: the suffix after each dot, then each inner segment — `a.php.jpg`
+/// gives `php.jpg`, `jpg` and `php`. A suffix is given to `SUFFIX_MAX` bytes, and never less than
+/// its first segment, so every segment of the name is seen whole and at the start of a value,
+/// whatever is put around it. A name of dots alone would otherwise be given whole for each of
+/// them: 64 KiB of name as a gigabyte of values.
 fn extensions(filename: &str, f: &mut dyn FnMut(Option<&str>, &str) -> bool) -> bool {
     let name = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
-    let dots: Vec<usize> = name.match_indices('.').map(|(i, _)| i).collect();
-    for &dot in &dots {
-        if !f(None, &name[dot + 1..]) {
+    let dots = || name.match_indices('.').map(|(at, _)| at);
+    let mut ends = dots().skip(1);
+    for dot in dots() {
+        let suffix = &name[dot + 1..];
+        // Its first segment ends at the next dot, or with the name.
+        let segment = ends.next().map_or(suffix.len(), |end| end - dot - 1);
+        let given = if segment >= SUFFIX_MAX {
+            &suffix[..segment]
+        } else {
+            cut(suffix, SUFFIX_MAX)
+        };
+        if !f(None, given) {
             return false;
         }
     }
-    for pair in dots.windows(2) {
-        if !f(None, &name[pair[0] + 1..pair[1]]) {
+    let mut before = None;
+    for dot in dots() {
+        if let Some(before) = before
+            && !f(None, &name[before + 1..dot])
+        {
             return false;
         }
+        before = Some(dot);
     }
     true
 }
@@ -2446,6 +2479,56 @@ pub(crate) mod tests {
         assert_eq!(cut("héllo", 3), "hé");
     }
 
+    fn extensions_of(name: &str) -> Vec<String> {
+        let mut seen = Vec::new();
+        extensions(name, &mut |_, e| {
+            seen.push(e.to_string());
+            true
+        });
+        seen
+    }
+
+    #[test]
+    fn a_suffix_is_given_to_a_length_and_every_segment_whole() {
+        assert!(extensions_of("README").is_empty());
+        assert_eq!(extensions_of("C:\\up\\a.tar.gz"), ["tar.gz", "gz", "tar"]);
+        assert_eq!(extensions_of("a..b."), [".b.", "b.", "", "", "b"]);
+        // A long name: a suffix is its first 64 bytes, on a character boundary.
+        let long = format!("a.{}.{}.php", "x".repeat(10), "é".repeat(50));
+        let seen = extensions_of(&long);
+        assert_eq!(
+            seen,
+            [
+                format!("{}.{}", "x".repeat(10), "é".repeat(26)),
+                "é".repeat(50),
+                "php".to_string(),
+                "x".repeat(10),
+                "é".repeat(50),
+            ]
+        );
+        assert!(
+            seen[0].len() <= SUFFIX_MAX && seen[1].len() == 100,
+            "a segment longer than that is whole"
+        );
+        // What hides an extension behind a run of anything else is still one segment, whole: the
+        // rule's transformations see all of it.
+        let padded = format!("shot.{}php", "%00".repeat(40));
+        assert_eq!(extensions_of(&padded), [format!("{}php", "%00".repeat(40))]);
+        // And an extension is at the start of a value wherever it stands among thousands.
+        let buried = format!("shot.{}php.{}jpg", "a.".repeat(5000), "b.".repeat(5000));
+        let seen = extensions_of(&buried);
+        assert!(seen.iter().any(|e| e.starts_with("php.b.")) && seen.iter().any(|e| e == "php"));
+        // A name of dots alone costs its length a few dozen times, not its length for each dot.
+        let dots = "a.".repeat(32_000);
+        let seen = extensions_of(&dots);
+        assert_eq!(seen.len(), 2 * 32_000 - 1);
+        let bytes: usize = seen.iter().map(String::len).sum();
+        assert!(
+            bytes <= (SUFFIX_MAX + 1) * dots.len() / 2 + dots.len(),
+            "{bytes} bytes of values"
+        );
+    }
+
     pub(crate) fn compiled(yaml: &str, mode: Mode) -> Compiled {
         let file: super::super::rule::RulesFile = webfast_core::yaml::from_str(yaml).unwrap();
         let rules: Vec<Sourced> = file
@@ -2899,6 +2982,140 @@ rules:
         assert!(run("/x?q=sleep(1)", "legacy.example.com").is_empty(), "by set and host");
         assert!(run("/x?q=sleep(1)", "LEGACY.example.com:8080").is_empty());
         assert!(run("/off?q=sleep(1)", "www.example.com").is_empty(), "everything");
+    }
+
+    /// The rule for executable extensions, as the built-in one is written (wf-960-110), on names
+    /// made to hide the extension or to be expensive: found wherever it stands.
+    #[test]
+    fn an_extension_is_found_in_a_name_made_to_hide_it() {
+        use super::super::body::{BodyData, Kind, Limits};
+        const UPLOADS: &str = r#"
+rules:
+  - id: executable
+    phase: upload
+    targets: [upload.ext]
+    transform: [url_decode, remove_nulls, lowercase]
+    prefilter: [php, phtml]
+    operator: { regex: '^(?:php[3-8]?|phtml)(?:[^a-z0-9]|$)' }
+    action: block
+"#;
+        let c = compiled(UPLOADS, Mode::Block);
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let refused = |name: &str| {
+            let body = format!(
+                "--XX\r\nContent-Disposition: form-data; name=\"f\"; filename=\"{name}\"\r\nContent-Type: image/jpeg\r\n\r\nxx\r\n--XX--\r\n"
+            );
+            let limits = Limits {
+                json_max_depth: 20,
+                multipart_max_parts: 64,
+                upload_head: 64,
+            };
+            let kind = Kind::Multipart { boundary: "XX".into() };
+            let data = runtime.block_on(BodyData::parse(bytes::Bytes::from(body), kind, true, &limits));
+            assert_eq!(data.parts.len(), 1, "{} bytes of name", name.len());
+            let parts = request("/upload", &[]);
+            let mut input = input(&parts);
+            input.body = Some(&data);
+            let mut eval = Evaluation::new();
+            eval.run_phase(&c, Phase::Upload, &input, 200);
+            eval.decision(5) == Decision::Block
+        };
+        assert!(refused("shot.php.jpg") && refused("shot.pHp") && refused("shot.php;.jpg"));
+        assert!(refused("shot.PHP%00.jpg"), "the null removed");
+        assert!(!refused("photo.jpg") && !refused("a.graphpaper.jpg") && !refused("php"));
+        // Behind thousands of other extensions, and before as many.
+        let buried = format!("shot.{}php.{}jpg", "a.".repeat(5000), "b.".repeat(5000));
+        assert!(refused(&buried));
+        assert!(
+            refused(&format!("shot.{}phtml", "a.".repeat(10_000))),
+            "the last of them"
+        );
+        // Behind what the rule's transformations take away: one segment, however long.
+        assert!(refused(&format!("shot.{}php", "%00".repeat(40))));
+        assert!(refused(&format!("shot.{}php.jpg", "%00".repeat(400))));
+        // And a name of dots alone is only that.
+        assert!(!refused(&"a.".repeat(30_000)));
+    }
+
+    /// A hit found in the values gathered together is placed in its value by name: what an
+    /// exclusion by parameter goes by, and what the log may show. With a prefilter hit in every
+    /// one of thousands of values the names are still right, and found without a walk from the
+    /// first value for each.
+    #[test]
+    fn a_hit_knows_the_name_of_its_value_among_thousands() {
+        const NEEDLES: &str = r#"
+rules:
+  - id: needle
+    phase: head
+    targets: [args]
+    transform: [url_decode, lowercase]
+    operator: { regex: '^\(needle\)$' }
+    prefilter: ['(']
+  - id: other
+    phase: head
+    targets: [args]
+    transform: [url_decode, lowercase]
+    operator: { regex: '^\(other\)$' }
+    prefilter: ['(']
+"#;
+        let file: super::super::rule::RulesFile = webfast_core::yaml::from_str(NEEDLES).unwrap();
+        let rules: Vec<Sourced> = file
+            .rules
+            .into_iter()
+            .map(|rule| Sourced {
+                rule,
+                base: Path::new(".").to_path_buf(),
+            })
+            .collect();
+        let exclusions: Vec<super::super::config::ExclusionConfig> = webfast_core::yaml::from_str(
+            "- paths: ['/quiet']
+  targets: [args.a3456]
+",
+        )
+        .unwrap();
+        let c = compile(&rules, Mode::Block, &exclusions).unwrap();
+        // Every value has the prefilter's hit; the ones listed are what a rule matches.
+        let sources = |path: &str, needles: &[usize]| {
+            let query: String = (0..6000)
+                .map(|i| match i {
+                    777 => format!("a{i}=(other)&"),
+                    i if needles.contains(&i) => format!("a{i}=(needle)&"),
+                    _ => format!("a{i}=(&"),
+                })
+                .collect();
+            let parts = request(&format!("{path}?{query}"), &[]);
+            let input = input(&parts);
+            let mut eval = Evaluation::new();
+            eval.run_phase(&c, Phase::Head, &input, 200);
+            let found: Vec<(String, HitSource)> = eval
+                .hits
+                .iter()
+                .map(|hit| (c.rules[hit.rule as usize].id.clone(), hit.source.clone()))
+                .collect();
+            found
+        };
+        let arg = |name: &str| HitSource::Arg(name.to_string());
+        let found = |rule: &str, name: &str| (rule.to_string(), arg(name));
+        // Wherever the value is: the first ones, and around every point the walk is taken up at.
+        let places = (0..70).chain([127, 128, 129, 255, 256, 257, 776, 778, 4095, 4096, 4097, 5999]);
+        for place in places {
+            let name = format!("a{place}");
+            let expected = if place < 777 {
+                [found("needle", &name), found("other", "a777")]
+            } else {
+                [found("other", "a777"), found("needle", &name)]
+            };
+            assert_eq!(sources("/x", &[place]), expected, "{place}");
+        }
+        // The parameter excluded: the value after it is the one found, and named.
+        assert_eq!(
+            sources("/x", &[3456, 5999]),
+            [found("other", "a777"), found("needle", "a3456")]
+        );
+        assert_eq!(
+            sources("/quiet", &[3456, 5999]),
+            [found("other", "a777"), found("needle", "a5999")]
+        );
     }
 
     #[cfg(feature = "libinjection")]

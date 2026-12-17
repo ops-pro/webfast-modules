@@ -334,7 +334,7 @@ file's `doc` are for the reference (below) and for whoever reads the file, not f
 | `country`, `asn`    | from the geo databases; `--` / `0` when unknown or no database                      |
 | `body`              | the inspected body as text                                                          |
 | `body.json.<ptr>`   | a JSON pointer into a JSON body (`/user/name`); `body.json` every string value        |
-| `upload.filename`   | each part's file name; `upload.ext` its extension(s): every suffix after a dot, so `a.php.jpg` gives `php.jpg`, `jpg` and `php` |
+| `upload.filename`   | each part's file name; `upload.ext` its extension(s): the suffix after each dot (to 64 bytes of it, or its first part when that is longer) and each part between two dots, so `a.php.jpg` gives `php.jpg`, `jpg` and `php` |
 | `upload.type`       | the part's declared Content-Type                                                    |
 | `upload.head`       | the first `upload_head` bytes of the file                                           |
 | `upload.count`      | the number of file parts                                                            |
@@ -640,6 +640,13 @@ same `request.id`.
   Measured in process on one core (the bench's POSTs to a proxied 8 KiB page, the filter on less
   off, best of three): streaming took 2.7 µs off a 1 KiB form and 5.0 µs off a 4 KiB upload. A
   site that wants neither disables the set (`disable: [wf-950-*]`) or lowers `body.max_inspect`.
+- A request made to be expensive costs by its size, not by its size squared. A hit in the
+  values searched together is given its value's name by a walk over the values, taken up where
+  the last hit's ended; `upload.ext` gives a suffix to 64 bytes, so a name of dots is not given
+  whole for each of them. Measured in process, release, one core (2026-12-13): 32 000 arguments
+  `(` in a query of 64 KiB, each a prefilter's hit, 9.9 ms in the connection and head phases
+  (3.8 ms for as many without a hit; 5.7 s before); an upload whose file name is 32 000 dots in
+  64 KiB, 7.3 ms in the upload phase (3.1 s and a gigabyte before).
 - Geo lookups: `maxminddb` over a memory-mapped or read file, ~100 ns, two per request when both
   databases are configured.
 - Address lists: two prefix tries (v4, v6) under `ArcSwap`, replaced whole on reload.

@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+The request filter: two requests of 64 KiB that each took seconds of a processor, one of them a
+gigabyte of memory, take milliseconds. Found by measuring what one request can cost the built-in
+rules.
+
+- An upload whose file name is thousands of dots (`a.a.a.…`). `upload.ext` gave the rest of the
+  name for every dot, so a name of 64 KiB, what `body.max_inspect` lets in, was a gigabyte of
+  values: 3.1 s and 992 MiB for one request, now 7 ms and 4 MiB. A suffix is a value to its
+  first 64 bytes, and never less than its first segment, so every part of the name between two
+  dots is still seen whole and at the start of a value: an extension is found wherever it
+  stands, whatever is put around it. A rule of your own that matched further than 64 bytes into
+  a suffix of several extensions no longer does.
+- A query or a form of thousands of small arguments with a rule's literal in each
+  (`?(&(&(&…`). The name of the value a literal was found in was looked for from the first
+  value again, for each of them: 5.7 s for 32 000 arguments in 64 KiB and 1.4 s for 16 000, now
+  10 ms and 5 ms. What the rules find, and the names in an exclusion or the log, are as before.
+
 ## 0.1.5 — 2026-12-12
 
 Built with `http` 1.6, which refuses a header value beyond ASCII made from a string: the modules
