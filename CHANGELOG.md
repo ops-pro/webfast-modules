@@ -19,6 +19,11 @@ measuring what the review had read in the code.
 - A multipart body of thousands of parts without a name: the header lines of every part were
   walked back through for each next one (73 ms for 4000 parts, now 4 ms), and a nameless part's
   header lines were given the next part's name.
+- Libraries: `barbacane-libinjection` 0.1.4 (`detect_xss` and the CRS's 941100 no longer miss a
+  `javascript:` URL written with `&Tab;`, `&NewLine;` or a tab, line feed or carriage return
+  inside the word, which browsers strip; a character reference above 0xFF is no longer read as
+  an ASCII letter; `detect_sqli` knows more MySQL character-set prefixes), `maxminddb` 0.34, and
+  the newest compatible versions of the rest.
 
 ## 0.1.6 — 2026-12-17
 
