@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 — 2026-12-19
 
 The CRS engine: one request body of 64 KiB could take it a minute of a processor. Found by
 measuring what the review had read in the code.
