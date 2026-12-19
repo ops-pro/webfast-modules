@@ -71,6 +71,12 @@ struct Config {
     remove: Vec<serde_json::Value>,
 }
 
+/// `tx.max_num_args` unless set: what ModSecurity's recommended configuration has for its
+/// `SecArgumentsLimit`. The CRS has none unless told, and every rule on arguments runs on each
+/// of them: tens of thousands in one request were seconds of a processor. With it the CRS's own
+/// rule (920380) scores a request with more, and the engine looks at no more than one past it.
+const MAX_NUM_ARGS: usize = 1000;
+
 /// The CRS as loaded.
 pub struct CrsEngine {
     program: program::Program,
@@ -80,6 +86,8 @@ pub struct CrsEngine {
     detection: u8,
     /// Files of the site read, for the summary.
     site_files: usize,
+    /// How many arguments of a request are looked at: one more than `tx.max_num_args`.
+    arguments: usize,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(1);
@@ -157,6 +165,17 @@ impl CrsEngine {
             }
             setup.insert(key, text.into_bytes());
         }
+        let most = match setup.get("max_num_args") {
+            Some(text) => std::str::from_utf8(text)
+                .ok()
+                .and_then(|text| text.trim().parse::<usize>().ok())
+                .context("tx.max_num_args: a number of arguments")?,
+            None => {
+                setup.insert("max_num_args".to_string(), MAX_NUM_ARGS.to_string().into_bytes());
+                MAX_NUM_ARGS
+            }
+        };
+        let arguments = most.saturating_add(1);
         let mut program = program::Program::default();
         let read_data = |name: &str| data(base, name);
         let mut site_files = 0;
@@ -196,6 +215,7 @@ impl CrsEngine {
             paranoia,
             detection,
             site_files,
+            arguments,
         })
     }
 }
@@ -237,7 +257,8 @@ impl Engine for CrsEngine {
             _ => return,
         };
         let state = state.get_or_insert_with(|| {
-            let req = request::Request::head(input.parts, input.client_ip);
+            let mut req = request::Request::head(input.parts, input.client_ip);
+            req.limit_arguments(self.arguments);
             let processor = input
                 .parts
                 .headers
@@ -264,7 +285,14 @@ impl Engine for CrsEngine {
                     .map_or(&b""[..], |v| v.as_bytes());
                 let processor = tx.processor.clone();
                 let force = tx.force_body;
-                tx.req.body(&body.bytes, processor.as_deref(), content_type, 64, force);
+                tx.req.body(
+                    &body.bytes,
+                    processor.as_deref(),
+                    content_type,
+                    64,
+                    self.arguments,
+                    force,
+                );
             }
         }
         run::run(&self.program, index, tx, found);

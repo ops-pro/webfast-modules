@@ -289,3 +289,91 @@ fn a_hit_carries_its_logdata() {
         hit.data
     );
 }
+
+/// What one body of 64 KiB can cost: a long key over many leaves, many leaves, and many nameless
+/// parts. Each took the rules on arguments once for every leaf — 55 s for the first (a name of
+/// 30 000 bytes given to the rules on names 15 000 times), 0.7 s for the second; now some 20 ms
+/// and 7 ms in a release build. More arguments than `tx.max_num_args` (1000 unless set, as
+/// ModSecurity's recommended `SecArgumentsLimit`) are not looked at, and the CRS's own rule on
+/// their number scores the request (920380).
+#[test]
+fn what_a_body_costs() {
+    let limits = webfast_ngfw::body::Limits {
+        json_max_depth: 20,
+        multipart_max_parts: 64,
+        upload_head: 4096,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let crs = engine("");
+    let mut cases: Vec<(&str, http::request::Parts, bytes::Bytes, webfast_ngfw::body::Kind)> = Vec::new();
+    let json = format!("{{\"{}\":[{}1]}}", "k".repeat(30_000), "1,".repeat(15_000));
+    cases.push((
+        "a key of 30 000 bytes over 15 000 leaves",
+        browser(
+            "POST",
+            "/api",
+            &[("content-type", "application/json"), ("content-length", "60000")],
+        ),
+        bytes::Bytes::from(json),
+        webfast_ngfw::body::Kind::Json,
+    ));
+    let small = format!("{{\"k\":[{}1]}}", "1,".repeat(30_000));
+    cases.push((
+        "a key of 1 byte over 30 000 leaves",
+        browser(
+            "POST",
+            "/api",
+            &[("content-type", "application/json"), ("content-length", "60000")],
+        ),
+        bytes::Bytes::from(small),
+        webfast_ngfw::body::Kind::Json,
+    ));
+    let parts = "--b\r\nX: y\r\n\r\n\r\n".repeat(4000) + "--b--\r\n";
+    cases.push((
+        "4000 parts without a name",
+        browser(
+            "POST",
+            "/api",
+            &[
+                ("content-type", "multipart/form-data; boundary=b"),
+                ("content-length", "60000"),
+            ],
+        ),
+        bytes::Bytes::from(parts),
+        webfast_ngfw::body::Kind::Multipart {
+            boundary: "b".to_string(),
+        },
+    ));
+    for (what, parts, bytes, kind) in cases {
+        let size = bytes.len();
+        let body = runtime.block_on(webfast_ngfw::body::BodyData::parse(bytes, kind, true, &limits));
+        let input = Input {
+            parts: &parts,
+            client_ip: "203.0.113.7".parse().unwrap(),
+            country: None,
+            asn: None,
+            sni: None,
+            ja4: None,
+            body: Some(&body),
+            response: None,
+        };
+        let phases = [(Phase::Head, &input), (Phase::Body, &input)];
+        let start = std::time::Instant::now();
+        let evaluation = webfast_ngfw::plugin::evaluate(&crs, &phases, Mode::Block);
+        let took = start.elapsed();
+        println!(
+            "{what} ({size} bytes): {:.1} ms, {:?}",
+            took.as_secs_f64() * 1e3,
+            ids(&evaluation)
+        );
+        // Far from what it took (a debug build is some twenty times slower than a release one).
+        assert!(took < std::time::Duration::from_secs(5), "{what}: {took:?}");
+        if what.contains("leaves") {
+            assert!(
+                ids(&evaluation).contains(&"920380".to_string()),
+                "{what}: {:?}",
+                ids(&evaluation)
+            );
+        }
+    }
+}

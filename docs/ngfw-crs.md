@@ -56,6 +56,17 @@ give the rest their defaults); `crs_setup_version`, `blocking_paranoia_level` an
 `detection_paranoia_level` are the engine's to set. The files of `before` and `after` are
 relative to the filter's file, as are data files their rules name that are not the CRS's.
 
+**The number of arguments.** `tx.max_num_args` is 1000 unless set, where the CRS has none unless
+told: what ModSecurity's recommended configuration has for `SecArgumentsLimit`. A request with
+more — the query's and the body's together, a JSON body's every leaf being one — is scored by
+the CRS's own rule (920380, critical: blocked at the default threshold), and the engine looks at
+no more than one past the limit. Every rule on arguments runs on each of them, so a body of
+64 KiB with tens of thousands of them took seconds of a processor. An API that takes larger
+documents sets it higher (`tx: { max_num_args: 5000 }`): the cost grows with it, some 25 µs an
+argument. A name many arguments share (the leaves of a JSON array all have the array's) is given
+to the rules on names twice, not once for each: enough for the rule that counts a name's
+arguments (921180), and a long name is not read thousands of times.
+
 **Exclusions** are written as for ModSecurity, in the site's own SecLang: a rule in `before` with
 `ctl:ruleRemoveById`, `ctl:ruleRemoveTargetById` or `ctl:ruleRemoveByTag` for the request it
 matches (the CRS's `REQUEST-900-EXCLUSION-RULES-BEFORE-CRS`); `SecRuleRemoveById`,

@@ -6,11 +6,13 @@
 
 use bytes::Bytes;
 use std::net::IpAddr;
+use std::sync::{Arc, OnceLock};
 
 /// A name and its value.
 #[derive(Debug, Clone)]
 pub struct Pair {
-    pub name: String,
+    /// Shared: the leaves of a JSON array all have the array's name.
+    pub name: Arc<str>,
     pub value: Vec<u8>,
 }
 
@@ -46,6 +48,22 @@ pub struct Request {
     /// attributes' values.
     pub xml_text: Option<Vec<u8>>,
     pub xml_attrs: Vec<Vec<u8>>,
+    /// The arguments a name is given to the rules on names for, by place (`names_get`): made
+    /// when first asked for, and again after the arguments change.
+    names_get: OnceLock<Vec<u32>>,
+    names_post: OnceLock<Vec<u32>>,
+}
+
+/// The places of the first two pairs of each name in `list`.
+fn first_two_of_each_name(list: &[Pair]) -> Vec<u32> {
+    let mut seen = rustc_hash::FxHashMap::<&str, u8>::default();
+    (0..list.len() as u32)
+        .filter(|&at| {
+            let times = seen.entry(&*list[at as usize].name).or_default();
+            *times = times.saturating_add(1);
+            *times <= 2
+        })
+        .collect()
 }
 
 /// The body processor ModSecurity's recommended configuration picks for a Content-Type.
@@ -98,7 +116,7 @@ impl Request {
             .headers
             .iter()
             .map(|(name, value)| Pair {
-                name: name.as_str().to_string(),
+                name: name.as_str().into(),
                 value: value.as_bytes().to_vec(),
             })
             .collect();
@@ -114,7 +132,7 @@ impl Request {
                     None => (piece, &b""[..]),
                 };
                 cookies.push(Pair {
-                    name: String::from_utf8_lossy(name.trim_ascii()).into_owned(),
+                    name: String::from_utf8_lossy(name.trim_ascii()).into(),
                     value: value.to_vec(),
                 });
             }
@@ -152,6 +170,7 @@ impl Request {
         processor: Option<&str>,
         content_type: &[u8],
         json_depth: usize,
+        limit: usize,
         force: bool,
     ) {
         self.body_length = bytes.len();
@@ -162,7 +181,7 @@ impl Request {
             }
             Some("JSON") => {
                 match serde_json::from_slice::<serde_json::Value>(bytes) {
-                    Ok(value) => json_pairs(&value, "json", 0, json_depth, &mut self.args_post),
+                    Ok(value) => json_pairs(&value, &Arc::from("json"), 0, json_depth, limit, &mut self.args_post),
                     Err(_) => self.body_error = true,
                 }
                 if force {
@@ -187,6 +206,35 @@ impl Request {
             }
             _ => self.body = Some(bytes.clone()),
         }
+        self.limit_arguments(limit);
+    }
+
+    /// No more than `limit` arguments, the query's and the body's together, are looked at: one
+    /// more than `tx.max_num_args`, so that the CRS's rule on their number (920380) sees there
+    /// are more, and the rest is left out. Every rule on arguments runs on each of them: tens of
+    /// thousands in one request are seconds.
+    pub fn limit_arguments(&mut self, limit: usize) {
+        if self.args_get.len() + self.args_post.len() > limit {
+            self.args_get.truncate(limit);
+            self.args_post.truncate(limit - self.args_get.len());
+        }
+        self.names_get = OnceLock::new();
+        self.names_post = OnceLock::new();
+    }
+
+    /// The query's arguments as the rules on names see them: a name many arguments share (a JSON
+    /// array's leaves all have the array's) is given twice, which is what a rule that counts
+    /// the arguments of a name needs to know of it (the CRS's 921180), and not once for each —
+    /// a name of 30 000 bytes over 15 000 leaves was 450 MB for every such rule to read.
+    pub fn names_get(&self) -> impl Iterator<Item = &Pair> {
+        let places = self.names_get.get_or_init(|| first_two_of_each_name(&self.args_get));
+        places.iter().map(|&at| &self.args_get[at as usize])
+    }
+
+    /// The same of the body's arguments.
+    pub fn names_post(&self) -> impl Iterator<Item = &Pair> {
+        let places = self.names_post.get_or_init(|| first_two_of_each_name(&self.args_post));
+        places.iter().map(|&at| &self.args_post[at as usize])
     }
 
     fn multipart(&mut self, bytes: &[u8], boundary: &[u8]) {
@@ -230,8 +278,10 @@ impl Request {
                 None => (bytes.len(), bytes.len()),
             };
             let content = &bytes[content_start..content_end.max(content_start)];
-            let mut name = String::new();
+            let mut name: Arc<str> = Arc::from("");
             let mut filename = None;
+            // This part's header lines, named when the part's name is known.
+            let lines = self.multipart_headers.len();
             for line in head.split(|&b| b == b'\n') {
                 let line = line.strip_suffix(b"\r").unwrap_or(line);
                 if line.is_empty() {
@@ -239,20 +289,15 @@ impl Request {
                 }
                 let lower = line.to_ascii_lowercase();
                 if lower.starts_with(b"content-disposition:") {
-                    name = param(line, b"name")
-                        .map(|v| String::from_utf8_lossy(&v).into_owned())
-                        .unwrap_or_default();
+                    name = param(line, b"name").map_or_else(|| Arc::from(""), |v| String::from_utf8_lossy(&v).into());
                     filename = param(line, b"filename");
                 }
                 self.multipart_headers.push(Pair {
-                    name: String::new(),
+                    name: Arc::from(""),
                     value: line.to_vec(),
                 });
             }
-            for pair in self.multipart_headers.iter_mut().rev() {
-                if !pair.name.is_empty() {
-                    break;
-                }
+            for pair in &mut self.multipart_headers[lines..] {
                 pair.name = name.clone();
             }
             match filename {
@@ -289,7 +334,7 @@ pub fn url_pairs(text: &[u8]) -> Vec<Pair> {
                 None => (p, &b""[..]),
             };
             Pair {
-                name: String::from_utf8_lossy(&url_decode(name)).into_owned(),
+                name: String::from_utf8_lossy(&url_decode(name)).into(),
                 value: url_decode(value),
             }
         })
@@ -337,31 +382,39 @@ fn url_decode(text: &[u8]) -> Vec<u8> {
 
 /// A JSON document's leaves as `json.a.b` arguments; an array's items are named by the array
 /// (`json.list`), as ModSecurity's JSON parser names them.
-fn json_pairs(value: &serde_json::Value, prefix: &str, depth: usize, max: usize, out: &mut Vec<Pair>) {
-    if depth > max {
+/// No more than `limit` of them (`Request::limit_arguments`).
+fn json_pairs(
+    value: &serde_json::Value,
+    prefix: &Arc<str>,
+    depth: usize,
+    max: usize,
+    limit: usize,
+    out: &mut Vec<Pair>,
+) {
+    if depth > max || out.len() >= limit {
         return;
     }
     match value {
         serde_json::Value::Object(map) => {
             for (k, v) in map {
-                json_pairs(v, &format!("{prefix}.{k}"), depth + 1, max, out);
+                json_pairs(v, &Arc::from(format!("{prefix}.{k}")), depth + 1, max, limit, out);
             }
         }
         serde_json::Value::Array(items) => {
             for v in items {
-                json_pairs(v, prefix, depth + 1, max, out);
+                json_pairs(v, prefix, depth + 1, max, limit, out);
             }
         }
         serde_json::Value::String(s) => out.push(Pair {
-            name: prefix.to_string(),
+            name: prefix.clone(),
             value: s.as_bytes().to_vec(),
         }),
         serde_json::Value::Null => out.push(Pair {
-            name: prefix.to_string(),
+            name: prefix.clone(),
             value: Vec::new(),
         }),
         other => out.push(Pair {
-            name: prefix.to_string(),
+            name: prefix.clone(),
             value: other.to_string().into_bytes(),
         }),
     }
@@ -573,14 +626,21 @@ mod tests {
         assert_eq!(r.args_get.len(), 3);
         assert_eq!(r.args_get[0].value, b"1 2");
         assert_eq!(r.args_get[1].value, b"'");
-        assert_eq!(r.cookies[1].name, "b");
+        assert_eq!(&*r.cookies[1].name, "b");
         assert_eq!(r.server_name, b"example.com");
     }
 
     #[test]
     fn bodies() {
         let mut r = Request::default();
-        r.body(&Bytes::from_static(b"a=1&b=%3c"), Some("URLENCODED"), b"", 20, false);
+        r.body(
+            &Bytes::from_static(b"a=1&b=%3c"),
+            Some("URLENCODED"),
+            b"",
+            20,
+            1000,
+            false,
+        );
         assert_eq!(r.args_post[1].value, b"<");
         let mut r = Request::default();
         r.body(
@@ -588,9 +648,10 @@ mod tests {
             Some("JSON"),
             b"",
             20,
+            1000,
             false,
         );
-        let names: Vec<_> = r.args_post.iter().map(|p| p.name.as_str()).collect();
+        let names: Vec<_> = r.args_post.iter().map(|p| &*p.name).collect();
         assert_eq!(names, vec!["json.a.b", "json.c", "json.c"]);
         let body = b"--XX\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.php\"\r\nContent-Type: text/plain\r\n\r\n<?php\r\n--XX\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\nhello\r\n--XX--\r\n";
         let mut r = Request::default();
@@ -599,14 +660,15 @@ mod tests {
             Some("MULTIPART"),
             b"multipart/form-data; boundary=XX",
             20,
+            1000,
             false,
         );
         assert_eq!(r.files[0].value, b"a.php");
         assert_eq!(r.files_sizes[0].value, b"5");
-        assert_eq!(r.args_post[0].name, "t");
+        assert_eq!(&*r.args_post[0].name, "t");
         assert_eq!(r.args_post[0].value, b"hello");
         assert_eq!(r.multipart_headers.len(), 3);
-        assert_eq!(r.multipart_headers[1].name, "f");
+        assert_eq!(&*r.multipart_headers[1].name, "f");
         assert!(r.body.is_none());
         assert_eq!(processor_of(b"application/soap+xml; charset=utf-8"), Some("XML"));
         let mut r = Request::default();
@@ -617,12 +679,87 @@ mod tests {
             Some("XML"),
             b"",
             20,
+            1000,
             false,
         );
         assert_eq!(r.xml_text.as_deref(), Some(&b"t&u<z>"[..]));
         assert_eq!(r.xml_attrs, vec![b"1 < 2".to_vec(), b"y".to_vec()]);
         let mut r = Request::default();
-        r.body(&Bytes::from_static(b"not xml"), Some("XML"), b"", 20, false);
+        r.body(&Bytes::from_static(b"not xml"), Some("XML"), b"", 20, 1000, false);
         assert!(r.body_error);
+    }
+
+    #[test]
+    fn a_name_many_arguments_share_is_given_twice() {
+        let mut r = Request::default();
+        let json = Bytes::from_static(br#"{"list":[1,2,3,4,{"x":5}],"one":6}"#);
+        r.body(&json, Some("JSON"), b"", 20, 1000, false);
+        let all: Vec<_> = r.args_post.iter().map(|p| &*p.name).collect();
+        assert_eq!(
+            all,
+            [
+                "json.list",
+                "json.list",
+                "json.list",
+                "json.list",
+                "json.list.x",
+                "json.one"
+            ]
+        );
+        let names: Vec<_> = r.names_post().map(|p| &*p.name).collect();
+        assert_eq!(names, ["json.list", "json.list", "json.list.x", "json.one"]);
+        // The leaves of an array share the name itself, not copies of it.
+        assert!(Arc::ptr_eq(&r.args_post[0].name, &r.args_post[1].name));
+    }
+
+    #[test]
+    fn arguments_past_the_limit_are_left_out() {
+        // The body's alone.
+        let mut r = Request::default();
+        let json = Bytes::from(format!("[{}0]", "0,".repeat(10)));
+        r.body(&json, Some("JSON"), b"", 20, 11, false);
+        assert_eq!(r.args_post.len(), 11);
+        let mut r = Request::default();
+        r.body(&json, Some("JSON"), b"", 20, 10, false);
+        assert_eq!(r.args_post.len(), 10);
+        assert_eq!(r.names_post().count(), 2);
+        // The query's and the body's together, the query's first.
+        let mut r = Request {
+            args_get: url_pairs(b"a=1&b=2&c=3"),
+            ..Request::default()
+        };
+        r.limit_arguments(4);
+        r.body(&Bytes::from_static(b"d=4&e=5"), Some("URLENCODED"), b"", 20, 4, false);
+        assert_eq!((r.args_get.len(), r.args_post.len()), (3, 1));
+        // A query alone.
+        let mut r = Request {
+            args_get: url_pairs(b"a=1&b=2&c=3"),
+            ..Request::default()
+        };
+        r.limit_arguments(2);
+        assert_eq!(r.args_get.len(), 2);
+    }
+
+    #[test]
+    fn a_part_s_header_lines_have_its_name_and_no_other_part_s() {
+        let mut r = Request::default();
+        let body = b"--b\r\nX-One: 1\r\n\r\nv\r\n--b\r\nContent-Disposition: form-data; name=\"f\"\r\nX-Two: 2\r\n\r\nw\r\n--b--\r\n";
+        r.body(
+            &Bytes::from_static(body),
+            Some("MULTIPART"),
+            b"multipart/form-data; boundary=b",
+            20,
+            1000,
+            false,
+        );
+        let lines: Vec<_> = r
+            .multipart_headers
+            .iter()
+            .map(|p| (&*p.name, String::from_utf8_lossy(&p.value).into_owned()))
+            .collect();
+        // The part without a name keeps none: the next part's is not given to it.
+        assert_eq!(lines[0], ("", "X-One: 1".to_string()));
+        assert_eq!(lines[1].0, "f");
+        assert_eq!(lines[2], ("f", "X-Two: 2".to_string()));
     }
 }

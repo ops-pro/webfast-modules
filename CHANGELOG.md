@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+The CRS engine: one request body of 64 KiB could take it a minute of a processor. Found by
+measuring what the review had read in the code.
+
+- A JSON body with a long key over thousands of leaves (`{"kkk…":[1,1,1,…]}`): every leaf had a
+  copy of the name, and every rule on argument names read it once for each — 55 s for a key of
+  30 000 bytes over 15 000 leaves, now 12 ms. The leaves share the name, and a name many
+  arguments have is given to the rules on names twice (what 921180, which counts a name's
+  arguments, needs), not once for each.
+- Tens of thousands of arguments, in a query, a form or a JSON body: every rule on arguments ran
+  on each, 0.7 s for 30 000 leaves, now 5 ms. `tx.max_num_args` is 1000 unless set (the CRS has
+  none unless told; ModSecurity's recommended `SecArgumentsLimit` is 1000): a request with more
+  is scored by the CRS's own rule 920380, critical, and the engine looks at no more than one
+  past the limit. **A request with more than 1000 arguments that passed before is blocked now**;
+  an API that takes such documents sets `engines: { crs: { tx: { max_num_args: … } } }`.
+- A multipart body of thousands of parts without a name: the header lines of every part were
+  walked back through for each next one (73 ms for 4000 parts, now 4 ms), and a nameless part's
+  header lines were given the next part's name.
+
 ## 0.1.6 — 2026-12-17
 
 The request filter: two requests of 64 KiB that each took seconds of a processor, one of them a

@@ -223,14 +223,15 @@ fn each<'a>(tx: &'a Tx, collection: Collection, f: &mut dyn FnMut(Cow<'a, str>, 
     let r = &tx.req;
     let pairs = |list: &'a [Pair], f: &mut dyn FnMut(Cow<'a, str>, bool, Cow<'a, [u8]>)| {
         for p in list {
-            f(Cow::Borrowed(p.name.as_str()), true, Cow::Borrowed(p.value.as_slice()));
+            f(Cow::Borrowed(&*p.name), true, Cow::Borrowed(p.value.as_slice()));
         }
     };
-    let names = |list: &'a [Pair], f: &mut dyn FnMut(Cow<'a, str>, bool, Cow<'a, [u8]>)| {
+    // A name many arguments have is given twice, not once for each (`Request::names_get`).
+    fn names<'a>(list: impl Iterator<Item = &'a Pair>, f: &mut dyn FnMut(Cow<'a, str>, bool, Cow<'a, [u8]>)) {
         for p in list {
-            f(Cow::Borrowed(p.name.as_str()), true, Cow::Borrowed(p.name.as_bytes()));
+            f(Cow::Borrowed(&*p.name), true, Cow::Borrowed(p.name.as_bytes()));
         }
-    };
+    }
     let one = |bytes: &'a [u8], f: &mut dyn FnMut(Cow<'a, str>, bool, Cow<'a, [u8]>)| {
         f(Cow::Borrowed(""), false, Cow::Borrowed(bytes));
     };
@@ -243,13 +244,13 @@ fn each<'a>(tx: &'a Tx, collection: Collection, f: &mut dyn FnMut(Cow<'a, str>, 
             pairs(&r.args_post, f);
         }
         Collection::ArgsNames => {
-            names(&r.args_get, f);
-            names(&r.args_post, f);
+            names(r.names_get(), f);
+            names(r.names_post(), f);
         }
         Collection::ArgsGet => pairs(&r.args_get, f),
-        Collection::ArgsGetNames => names(&r.args_get, f),
+        Collection::ArgsGetNames => names(r.names_get(), f),
         Collection::ArgsPost => pairs(&r.args_post, f),
-        Collection::ArgsPostNames => names(&r.args_post, f),
+        Collection::ArgsPostNames => names(r.names_post(), f),
         Collection::ArgsCombinedSize => {
             let size: usize = r
                 .args_get
@@ -260,9 +261,9 @@ fn each<'a>(tx: &'a Tx, collection: Collection, f: &mut dyn FnMut(Cow<'a, str>, 
             owned(size.to_string().into_bytes(), f);
         }
         Collection::RequestHeaders => pairs(&r.headers, f),
-        Collection::RequestHeadersNames => names(&r.headers, f),
+        Collection::RequestHeadersNames => names(r.headers.iter(), f),
         Collection::RequestCookies => pairs(&r.cookies, f),
-        Collection::RequestCookiesNames => names(&r.cookies, f),
+        Collection::RequestCookiesNames => names(r.cookies.iter(), f),
         Collection::RequestFilename => one(&r.filename, f),
         Collection::RequestBasename => one(&r.basename, f),
         Collection::RequestUri => one(&r.uri, f),
@@ -278,7 +279,7 @@ fn each<'a>(tx: &'a Tx, collection: Collection, f: &mut dyn FnMut(Cow<'a, str>, 
         }
         Collection::RequestBodyLength => owned(r.body_length.to_string().into_bytes(), f),
         Collection::Files => pairs(&r.files, f),
-        Collection::FilesNames => names(&r.files, f),
+        Collection::FilesNames => names(r.files.iter(), f),
         Collection::FilesSizes => pairs(&r.files_sizes, f),
         Collection::FilesCombinedSize => {
             let size: i64 = r.files_sizes.iter().map(|p| atoi(&p.value)).sum();
@@ -311,12 +312,12 @@ fn each<'a>(tx: &'a Tx, collection: Collection, f: &mut dyn FnMut(Cow<'a, str>, 
         }
         Collection::MatchedVars => {
             for m in &tx.matched {
-                f(Cow::Borrowed(m.name.as_str()), true, Cow::Borrowed(m.value.as_slice()));
+                f(Cow::Borrowed(&*m.name), true, Cow::Borrowed(m.value.as_slice()));
             }
         }
         Collection::MatchedVarsNames => {
             for m in &tx.matched {
-                f(Cow::Borrowed(m.name.as_str()), true, Cow::Borrowed(m.name.as_bytes()));
+                f(Cow::Borrowed(&*m.name), true, Cow::Borrowed(m.name.as_bytes()));
             }
         }
         Collection::Xml => {
@@ -420,7 +421,7 @@ fn resolve(tx: &Tx, collection: &str, key: Option<&str>) -> Option<Vec<u8>> {
     match (collection, key) {
         ("TX", Some(k)) => tx.vars.get(k).cloned(),
         ("MATCHED_VAR", None) => tx.matched.last().map(|m| m.value.clone()),
-        ("MATCHED_VAR_NAME", None) => tx.matched.last().map(|m| m.name.clone().into_bytes()),
+        ("MATCHED_VAR_NAME", None) => tx.matched.last().map(|m| m.name.as_bytes().to_vec()),
         _ => {
             let c = Collection::parse(collection).ok()?;
             let mut found = None;
@@ -517,7 +518,7 @@ fn apply(tx: &mut Tx, link: &Link, matches: &[Match]) {
     tx.matched.clear();
     for m in matches {
         tx.matched.push(Pair {
-            name: m.name.clone(),
+            name: m.name.as_str().into(),
             value: m.value.clone(),
         });
         if link.capture && !m.captures.is_empty() {
