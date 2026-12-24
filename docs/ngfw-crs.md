@@ -13,7 +13,7 @@ runs the CRS whenever its file is loaded (`WEB_NGFW_CONFIG`), unless the file sa
 
 ## What runs
 
-- **The CRS bundled**, a pinned release (crs/rules, now 4.30.0, Apache-2.0, crs/LICENSE): its
+- **The CRS bundled**, a pinned release (crs/rules, now 4.32.0, Apache-2.0, crs/LICENSE): its
   request rules, `REQUEST-901` to `REQUEST-944` and `REQUEST-999`, and the data files they read.
   The blocking evaluation (`REQUEST-949`) is not loaded: the filter decides. The response rules
   (`RESPONSE-95x`, phases 3 and 4) are not loaded in this version.
@@ -42,7 +42,7 @@ engines:
     paranoia: 1               # the blocking paranoia level, 1 to 4
     detection_paranoia: 2     # rules up to this level are written, not scored (default: paranoia)
     tx:                       # the CRS's variables, as crs-setup.conf sets them
-      allowed_methods: GET HEAD POST OPTIONS
+      allowed_methods: '|GET| |HEAD| |POST| |OPTIONS|'
       max_num_args: 255
       arg_length: 400
     before: [crs/before.conf] # the site's SecLang, read before the CRS (exclusions by `ctl`)
@@ -55,6 +55,11 @@ of the CRS's own variables (`crs-setup.conf.example` lists them; the CRS's initi
 give the rest their defaults); `crs_setup_version`, `blocking_paranoia_level` and
 `detection_paranoia_level` are the engine's to set. The files of `before` and `after` are
 relative to the filter's file, as are data files their rules name that are not the CRS's.
+
+**The lists of methods and versions.** Since CRS 4.31 the entries of `tx.allowed_methods` and
+`tx.allowed_http_versions` are written between pipes (`|GET| |HEAD|`, `|HTTP/1.1| |HTTP/2|`), so
+that no part of a name passes for the name. A list written without them, as before, is read as
+the same list: a filter file from an earlier release goes on as it was.
 
 **The number of arguments.** `tx.max_num_args` is 1000 unless set, where the CRS has none unless
 told: what ModSecurity's recommended configuration has for `SecArgumentsLimit`. A request with
@@ -121,7 +126,12 @@ after its marker.
 **Regexes** are the regex crate's, on bytes, without Unicode where the pattern allows it (as
 ModSecurity's PCRE reads bytes): every `@rx` of the CRS 4 compiles so, as the CRS writes its
 regexes for RE2 and Hyperscan too. A site's regex with a backreference or a lookaround does not
-load.
+load. As ModSecurity builds its own, `.` is any byte, a line feed too, and `$` is the end of the
+value alone: the CRS is written for that (`select.*user\(` with a line feed between the two is
+the same attack). The time a regex takes grows with the value's length and no faster, whatever
+the value: a pattern that makes PCRE try again and again from every position (the CRS's
+advisories on 941160, 941310, 942190 and the 932 rules, of December 2026) does not do that
+here, and there is no match limit a long value could run into and pass under.
 
 ## Compared with ModSecurity, Coraza and CrowdSec
 
@@ -184,24 +194,28 @@ are not loaded, so nothing collides.
 
 ## How close it is
 
-**The CRS's own regression tests** (go-ftw, the release's tests/regression/tests: 5231 tests),
+**The CRS's own regression tests** (go-ftw, the release's tests/regression/tests: 5516 tests),
 run blackbox against a webfast built with the engine at the tests' settings (paranoia 4, the
 CRS's test image's limits; scripts/ftw-run.sh's `crs` pass, ci/ftw/ngfw-crs.yaml):
 
-- **5080 pass**: every test of the request rules but those below.
-- 111 are not run: the tests of the rules not loaded (the blocking evaluation, 949, and the
+- **5308 pass**: every test of the request rules but those below.
+- 120 are not run: the tests of the rules not loaded (the blocking evaluation, 949, and the
   response phases', 95x, 959, 980) and one go-ftw cannot send (a raw CR/LF in a header).
-- 40 are listed in ci/ftw/ftw-crs.yaml's `ignore`, each with its reason; none is the engine's: 26
+- 88 are listed in ci/ftw/ftw-crs.yaml's `ignore`, each with its reason; none is the engine's: 26
   send a raw `<`, `>`, `"`, `[` or `]` in the request target, which webfast's HTTP/1 parser
   refuses (400) before any check, where Apache httpd, the tests' reference, lets it through to
-  ModSecurity; 9 expect httpd's own answer to a request line or a header (its 400s, its joining of
-  two `Content-Type` headers, its dropping of `Content-Length` beside `Transfer-Encoding`); 5 look
-  for ModSecurity's log line as text (`[id "922130"] [msg …]`) or a header name as sent, where the
-  filter writes JSON with header names in lower case — their rules match.
+  ModSecurity; 11 expect httpd's own answer to a request line or a header (its 400s, HTTP/1.2
+  taken, its joining of two `Content-Type` headers, its dropping of `Content-Length` beside
+  `Transfer-Encoding`); 51 look for ModSecurity's log line as text (`Warning. … [id "941160"]`,
+  `[id "922130"] [msg …]`, `Matched Data: …`: most of the tests of 4.32.0's fixes are written
+  so, to tell a match from an error that names the same rule) or a header name as sent, where
+  the filter writes JSON with header names in lower case — their rules match, which the run in
+  process checks.
 
 The same tests run in process (`crs_regression` in src/regression.rs, for work on the engine) pass
-5021 of the 5024 they can build (the `http` crate refuses the request targets the parser does);
-the three left are httpd's answers above.
+5297 of the 5300 they can build (the `http` crate refuses the request targets the parser does):
+each test's `expect_ids` and `no_expect_ids`, and the rule a `match_regex` names; the three left
+are httpd's answers above.
 
 **What it costs**, on one core of the machine this was written on (`cost` in src/tests.rs):
 the CRS's two request phases over a browser's GET, some 200 µs at paranoia 1 and 350 µs at
@@ -219,8 +233,12 @@ variables.
 ## Updating the CRS
 
 The release is pinned in the crate (crs/, `CRS_VERSION` in src/lib.rs) and changed in a commit of
-its own: the new release's request rules and data files in crs/rules, the version, and the
-checksum of its tarball in scripts/ftw-run.sh. The crate's tests load the bundled CRS whole (a
-directive, variable, operator or action it does not know fails them); the `crs` pass of the go-ftw
-run (scripts/ftw-run.sh, ci/ftw) runs the release's own regression tests against a webfast built
-with the engine.
+its own: the new release's request rules and data files in crs/rules (a data file it no longer
+has, out of src/bundled.rs too), the version and the setup version (`CRS_VERSION`,
+`SETUP_VERSION`), and the checksum of its tarball in scripts/ftw-run.sh. The crate's tests load
+the bundled CRS whole (a directive, variable, operator or action it does not know fails them);
+the `crs` pass of the go-ftw run (scripts/ftw-run.sh, ci/ftw) runs the release's own regression
+tests against a webfast built with the engine, the release's test plugin read before the CRS as
+its own runs have it; go-ftw there is the version the release tests itself with or a later one
+(ci/ftw/compose.yaml). Its CHANGES.md says what a site's own settings must follow (4.31: the
+lists between pipes).

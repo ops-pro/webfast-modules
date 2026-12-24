@@ -24,6 +24,10 @@ body:
 engines:
   crs:
     paranoia: 4
+    # The release's test plugin (tests/regression/plugins, mounted by the compose file): what a
+    # plugin adds to the CRS's lists, which the tests of rules 901600 to 901660 are written against.
+    before:
+      - crs-plugins/crs-test-plugin-before.conf
     tx:
       # The CRS's test image's defaults for what its compose file leaves out.
       max_num_args: 255

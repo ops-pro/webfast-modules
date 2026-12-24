@@ -7,8 +7,9 @@
 # all: every built-in set, as the filter ships; the tests of ci/ftw/ftw-all.yaml's `ignore` are
 #      skipped, each for its reason. cve: the cve set alone, its tests only, nothing ignored.
 # crs: the bundled OWASP CRS (a binary built with the ngfw-crs feature) on the CRS release's own
-#      regression tests, at their settings (ci/ftw/ngfw-crs.yaml); the tests are CRS_TESTS (a
-#      directory), or fetched from the release webfast-ngfw-crs bundles, its checksum checked.
+#      regression tests, at their settings (ci/ftw/ngfw-crs.yaml); the tests are CRS_TESTS (the
+#      release's tests/regression/tests, its plugins directory next to it), or fetched from the
+#      release webfast-ngfw-crs bundles, its checksum checked.
 # Each pass starts a fresh webfast with its filter file and an empty log. The output of go-ftw,
 # the filter's log and the server's own log of each pass go to FTW_OUT (default ci/ftw/out).
 #
@@ -33,34 +34,41 @@ export FTW_OUT
 passes=("$@")
 [ ${#passes[@]} -gt 0 ] || passes=(all cve)
 
-# The CRS's regression tests of the release bundled (crates/webfast-ngfw-crs/src/lib.rs), as
-# CRS_TESTS_MOUNT for the compose file: CRS_TESTS, or fetched into crs-tests.
+# The CRS's regression tests of the release bundled (crates/webfast-ngfw-crs/src/lib.rs) and its
+# test plugin (what a plugin adds to the CRS's lists: the tests of rules 901600 to 901660 are
+# written against it), as CRS_TESTS_MOUNT and CRS_PLUGINS_MOUNT for the compose file: CRS_TESTS
+# and the plugins directory next to it, or both fetched into crs-tests.
 crs_tests() {
   if [ -n "${CRS_TESTS:-}" ]; then
     CRS_TESTS_MOUNT=$(realpath "$CRS_TESTS") || return 1
-    export CRS_TESTS_MOUNT
-    return 0
+    CRS_PLUGINS_MOUNT=$(realpath "$CRS_TESTS/../plugins") || return 1
+  else
+    local version sum
+    version=$(sed -n 's/^pub const CRS_VERSION: &str = "\(.*\)";/\1/p' ../../crates/webfast-ngfw-crs/src/lib.rs)
+    sum=6cb21128c6e8099f701711bea446ebd2ecb0a3e8e8685339ef08252fb76df3ad
+    [ "$version" = 4.32.0 ] || { echo "the checksum here is 4.32.0's, the crate bundles $version" >&2; return 1; }
+    # Fetched once for a release: the directory says which one it holds, and another's goes.
+    if [ "$(cat crs-tests/.version 2>/dev/null)" != "$version" ]; then
+      curl -fsSL -o crs.tar.gz "https://github.com/coreruleset/coreruleset/archive/refs/tags/v$version.tar.gz" || return 1
+      echo "$sum  crs.tar.gz" | sha256sum -c - >/dev/null || { echo "crs.tar.gz: not the release's checksum" >&2; return 1; }
+      rm -rf crs-tests
+      mkdir -p crs-tests
+      tar -xzf crs.tar.gz -C crs-tests --strip-components=3 \
+        "coreruleset-$version/tests/regression/tests" "coreruleset-$version/tests/regression/plugins" || return 1
+      rm -f crs.tar.gz
+      echo "$version" > crs-tests/.version
+    fi
+    CRS_TESTS_MOUNT=$(realpath crs-tests/tests) || return 1
+    CRS_PLUGINS_MOUNT=$(realpath crs-tests/plugins) || return 1
   fi
-  local version sum
-  version=$(sed -n 's/^pub const CRS_VERSION: &str = "\(.*\)";/\1/p' ../../crates/webfast-ngfw-crs/src/lib.rs)
-  sum=a4bb3688ef6205b64471a9ccbf0d7b024eb8edf39b97c6f6c0006e7a948f8550
-  [ "$version" = 4.30.0 ] || { echo "the checksum here is 4.30.0's, the crate bundles $version" >&2; return 1; }
-  # Fetched once: a directory with the tests in it (not one that is merely there).
-  if [ -z "$(find crs-tests -name '*.yaml' -print -quit 2>/dev/null)" ]; then
-    curl -fsSL -o crs.tar.gz "https://github.com/coreruleset/coreruleset/archive/refs/tags/v$version.tar.gz" || return 1
-    echo "$sum  crs.tar.gz" | sha256sum -c - >/dev/null || { echo "crs.tar.gz: not the release's checksum" >&2; return 1; }
-    mkdir -p crs-tests
-    tar -xzf crs.tar.gz -C crs-tests --strip-components=4 "coreruleset-$version/tests/regression/tests" || return 1
-    rm -f crs.tar.gz
-  fi
-  [ -n "$(find crs-tests -name '*.yaml' -print -quit)" ] || { echo "crs-tests: no tests in the release" >&2; return 1; }
-  CRS_TESTS_MOUNT=$(realpath crs-tests)
-  export CRS_TESTS_MOUNT
+  [ -n "$(find "$CRS_TESTS_MOUNT" -name '*.yaml' -print -quit)" ] || { echo "$CRS_TESTS_MOUNT: no tests of the release" >&2; return 1; }
+  [ -f "$CRS_PLUGINS_MOUNT/crs-test-plugin-before.conf" ] || { echo "$CRS_PLUGINS_MOUNT: no test plugin of the release" >&2; return 1; }
+  export CRS_TESTS_MOUNT CRS_PLUGINS_MOUNT
 }
 failed=()
 for pass in "${passes[@]}"; do
   exclude=()
-  unset CRS_TESTS_MOUNT
+  unset CRS_TESTS_MOUNT CRS_PLUGINS_MOUNT
   case "$pass" in
     all) dir=/tests ;;
     cve) dir=/tests/rules/cve ;;

@@ -85,7 +85,7 @@ fn the_bundled_crs_loads_whole() {
     assert!(crs.program.count() > 400, "{} rules", crs.program.count());
     assert!(crs.program.ignored.is_empty(), "{:?}", crs.program.ignored);
     let summary = crs.summary().join("\n");
-    assert!(summary.contains("OWASP CRS 4.30.0"), "{summary}");
+    assert!(summary.contains("OWASP CRS 4.32.0"), "{summary}");
 }
 
 #[test]
@@ -127,8 +127,16 @@ fn a_method_outside_the_policy_and_a_scanner_are_found() {
 #[test]
 fn the_configuration_changes_what_is_found() {
     let parts = browser("PROPFIND", "/", &[]);
-    let allowed = engine("tx: { allowed_methods: 'GET HEAD POST OPTIONS PROPFIND' }");
+    let allowed = engine("tx: { allowed_methods: '|GET| |HEAD| |POST| |OPTIONS| |PROPFIND|' }");
     assert!(evaluate(&allowed, &parts).hits.is_empty());
+    // As the lists were written before CRS 4.31, without the pipes: read as the same lists, and
+    // no part of a name passes for the name (`PROP` is not `PROPFIND`).
+    let before = engine("tx: { allowed_methods: 'GET HEAD POST OPTIONS PROPFIND' }");
+    assert!(evaluate(&before, &parts).hits.is_empty());
+    assert!(evaluate(&before, &browser("GET", "/", &[])).hits.is_empty());
+    let part = engine("tx: { allowed_methods: 'GET PROPFINDER', allowed_http_versions: 'HTTP/1.1 HTTP/2' }");
+    assert!(ids(&evaluate(&part, &parts)).contains(&"911100".to_string()));
+    assert!(evaluate(&part, &browser("GET", "/", &[])).hits.is_empty());
     let removed = engine("remove: [911100]");
     assert!(evaluate(&removed, &parts).hits.is_empty());
     let ranged = engine("remove: ['911000-911999']");

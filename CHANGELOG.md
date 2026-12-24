@@ -2,9 +2,47 @@
 
 ## Unreleased
 
+The OWASP CRS at 4.32.0, which closes ten advisories of its own, and two things found when the
+server was read against the attacks a web server meets (webfast's docs/security.md).
+
+- **The CRS engine: a line feed hid an attack from every rule written with `.`.** ModSecurity
+  compiles the CRS's regexes so that `.` is any byte, a line feed too (PCRE's DOTALL), and the
+  rules are written for that; here `.` stopped at a line feed, so `exec%0axp_cmdshell`, or any
+  two words of a rule's pattern with `%0a` between them, matched nothing where the rule has
+  `.*` or `.{0,n}` between the words. `.` is any byte now, and `$` the very end of the value,
+  as ModSecurity has them. The CRS's regression tests found it (942570's, new in 4.32.0).
+- **OWASP CRS 4.32.0** (from 4.30.0) in the CRS engine. 4.32.0 is a security release: ten
+  advisories, most of them inputs that made a rule run into PCRE's match limit and so match
+  nothing, or take seconds. The engine here has no match limit and its regexes take time in
+  proportion to the value, so those ways past a rule were not open here; what comes with the
+  release is the rest — PHP and JSP uploads named with a trailing backslash or `::$DATA`
+  (933110, 933220, 944140), a later argument hiding an earlier tautology (942130 and its
+  siblings), Unicode line terminators in the path (921290, new) — and 4.31.0's detections.
+  The release's regression tests: 5308 of the 5516 pass against a running server (120 are of
+  rules the engine does not load, 88 expect Apache httpd's own answer or the text of
+  ModSecurity's log line, each listed with its reason), and 5297 of the 5300 that can be run in
+  process, the three left being httpd's answers, as before.
 - Libraries: the core as of webfast 0.1.14 (with it `h3` 0.0.9, `brotli` 9, `serde-saphyr` 3,
   `walkdir` 3), `tokio` 1.55, `zstd` 0.14.6, `maxminddb` 0.34.1, and the newest compatible
   versions of the rest.
+
+Worth knowing:
+
+- **`allowed_methods` and `allowed_http_versions` are written between pipes** since CRS 4.31:
+  `tx: { allowed_methods: '|GET| |HEAD| |POST| |OPTIONS|' }`, so that `GET` no longer allows
+  a method that merely contains it. A list written the old way, with spaces alone, is read as
+  the same list between pipes, so a file written for 0.1.7 keeps working, and checks the
+  whole method now.
+- With `.` matching a line feed some rules match what they did not: a value of several lines
+  whose first line starts a pattern and whose later line ends it. That is what the same rules
+  find under ModSecurity; an exclusion written for a rule there holds here.
+- 942190 no longer has the `exec … xp_cmdshell` and `select … user(` checks: they are the new
+  942570. An exclusion written for 942190 because of them needs 942570 beside it. 932200's
+  positional parameters (`$1`) are 932400, at paranoia level 3, and 932271's bare `~1` moved
+  there too.
+- The tests of the go-ftw run are fetched with the release's test plugin (the CRS's lists as a
+  plugin adds to them, rules 901600 to 901660), go-ftw is 2.7.0, what the release tests itself
+  with, and a directory of another release's tests is fetched again (scripts/ftw-run.sh).
 
 ## 0.1.7 — 2026-12-19
 

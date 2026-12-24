@@ -1,4 +1,4 @@
-//! The bundled CRS (crs/rules, OWASP CRS v4.30.0): the request rules in the order ModSecurity
+//! The bundled CRS (crs/rules, OWASP CRS v4.32.0): the request rules in the order ModSecurity
 //! loads them (by name), and the data files their `@pmFromFile` read. The test
 //! `bundled_files_are_listed` checks both lists against the directory.
 
@@ -89,15 +89,7 @@ pub const DATA: &[(&str, &str)] = &[
         "restricted-files.data",
         include_str!("../crs/rules/restricted-files.data"),
     ),
-    (
-        "scanners-user-agents.data",
-        include_str!("../crs/rules/scanners-user-agents.data"),
-    ),
     ("ssrf-no-scheme.data", include_str!("../crs/rules/ssrf-no-scheme.data")),
     ("ssrf.data", include_str!("../crs/rules/ssrf.data")),
     ("unix-shell.data", include_str!("../crs/rules/unix-shell.data")),
-    (
-        "windows-powershell-commands.data",
-        include_str!("../crs/rules/windows-powershell-commands.data"),
-    ),
 ];

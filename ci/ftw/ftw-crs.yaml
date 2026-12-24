@@ -15,13 +15,19 @@ testoverride:
     '^920620-1$': 'httpd joins two Content-Type headers into one; webfast keeps them apart, so the rule finds two'
     '^920100-(4|8)$': 'httpd answers these request lines (CONNECT, a path with a port and a fragment) with its own status'
     '^920290-1$': 'expects httpd''s 400 for an empty Host'
-    '^920430-(5|8)$': 'webfast''s HTTP/1 parser refuses an empty or unknown HTTP version (400) before any check'
+    '^(901630-2|920430-(5|8|11))$': 'webfast''s HTTP/1 parser refuses an empty or unknown HTTP version (HTTP/1.2: 400) before any check'
     '^920610-2$': 'expects httpd''s 400 for a raw fragment in the request target'
     # A raw <, >, ", [ or ] in the request target: webfast's HTTP/1 parser refuses the request
     # (400) before any check, so the filter never sees it (httpd lets it through to ModSecurity).
-    '^(921120-[12]|921210-1|930120-9|932236-21|932240-(9|14|15)|932250-5|932260-28|932371-1|934100-(13|14|23)|934101-4|934130-7|934160-(7|22)|941100-1|941110-2|941160-1|941240-2|942130-9|942500-[12]|943100-1)$': 'a raw <, >, ", [ or ] in the request target: refused by the HTTP parser (400) before the filter'
+    '^(921120-[12]|921210-1|930120-9|932236-21|932240-(9|14|15)|932250-5|932260-28|932371-1|934100-(13|14|23)|934101-4|934130-7|934160-(7|22)|941100-1|941110-2|941160-1|941240-2|942130-9|942133-9|942500-[12]|943100-1)$': 'a raw <, >, ", [ or ] in the request target: refused by the HTTP parser (400) before the filter'
     # These look for ModSecurity's own log line (`[id "922130"] [msg "…"]`) or a header name as
     # sent (`REQUEST_HEADERS:Referer`); the filter writes JSON, header names in lower case. The
     # rules match (their ids are in the line).
     '^922130-(1|2|4|7)$': 'matches the text of ModSecurity''s log line; the filter''s is JSON'
+    # The tests of 4.32.0's fixes look for the line of a match, apart from the line of an error
+    # that names the same rule ("Warning. … [id …]", "[id …] … [msg", "Matched Data: …"). That
+    # the rule each of them names matches is checked in process (crs_regression reads the id
+    # out of the pattern); 942521-32 names none, and the filter's line for it has the same
+    # words (`"data":"Matched Data: or found within ARGS:a"`).
+    '^(932220-(15|16|17|20)|932235-(7[0-8]|81)|933210-2[34]|934200-2[23]|941140-1[678]|941160-(19|2[0-69]|3[01])|941200-6|941310-24|942133-19|942134-25|942260-3|942340-1[234]|942370-1[345]|942521-32|942570-1[56])$': 'matches the text of ModSecurity''s log line; the filter''s is JSON'
     '^932207-7$': 'matches the header name as sent (Referer); the filter writes header names in lower case'

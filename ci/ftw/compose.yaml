@@ -25,6 +25,9 @@ services:
       - ./ngfw-all.yaml:/etc/webfast/ngfw-all.yaml:ro
       - ./ngfw-cve.yaml:/etc/webfast/ngfw-cve.yaml:ro
       - ./ngfw-crs.yaml:/etc/webfast/ngfw-crs.yaml:ro
+      # The CRS release's test plugin, for the crs pass (ngfw-crs.yaml reads it before the CRS);
+      # another pass mounts this directory, as for the tests below.
+      - ${CRS_PLUGINS_MOUNT:-.}:/etc/webfast/crs-plugins:ro
       - logs:/var/log/web
     healthcheck:
       test: ["CMD", "/usr/local/bin/webfast", "healthcheck", "http://127.0.0.1:8080/healthz"]
@@ -33,7 +36,7 @@ services:
       retries: 30
 
   goftw:
-    image: ghcr.io/coreruleset/go-ftw:2.6.2
+    image: ghcr.io/coreruleset/go-ftw:2.7.0
     profiles: [run]
     depends_on:
       webfast:

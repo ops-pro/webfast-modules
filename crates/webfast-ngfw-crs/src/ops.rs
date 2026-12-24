@@ -113,6 +113,7 @@ pub fn prefix_literals(pattern: &str) -> Option<Vec<Vec<u8>>> {
     let hir = regex_syntax::ParserBuilder::new()
         .unicode(false)
         .utf8(false)
+        .dot_matches_new_line(true)
         .build()
         .parse(&bytes_escapes(pattern))
         .ok()?;
@@ -134,13 +135,17 @@ pub fn prefix_literals(pattern: &str) -> Option<Vec<Vec<u8>>> {
     Some(out)
 }
 
-/// A regex as ModSecurity's PCRE reads it: on bytes, without Unicode where the pattern allows.
+/// A regex as ModSecurity's PCRE reads it: on bytes, without Unicode where the pattern allows,
+/// `.` matching a line feed too and `$` only the end of the value (its `PCRE_DOTALL` and
+/// `PCRE_DOLLAR_ENDONLY`). The CRS is written for that: `select.*user\(` with a line feed
+/// between the two is the same attack.
 pub fn regex(pattern: &str, case_insensitive: bool) -> Result<Regex> {
     let bytes = bytes_escapes(pattern);
     let build = |unicode: bool| {
         RegexBuilder::new(if unicode { pattern } else { &bytes })
             .unicode(unicode)
             .case_insensitive(case_insensitive)
+            .dot_matches_new_line(true)
             .size_limit(64 << 20)
             .dfa_size_limit(16 << 20)
             .build()
@@ -527,6 +532,24 @@ mod tests {
         let re = regex(r"\x{bc}[^>\x{be}]*[>\x{be}]", false).unwrap();
         assert!(re.is_match(b"\xbcscript\xbe"));
         assert_eq!(bytes_escapes(r"a\x{41}\\x{42}\x{100}"), r"a\x41\\x{42}\x{100}");
+    }
+
+    /// `.` is any byte, a line feed too, and `$` the end of the value alone, as ModSecurity
+    /// builds its PCRE: a line feed between two words of an attack does not hide it.
+    #[test]
+    fn a_dot_matches_a_line_feed() {
+        let re = regex(r"(?i)\bselect.*user\(", false).unwrap();
+        assert!(re.is_match(b"select\nx\nfrom t where a=user()"));
+        assert!(re.is_match(b"select\r\nuser("));
+        let re = regex(r"^a.c$", false).unwrap();
+        assert!(re.is_match(b"a\nc"));
+        assert!(!re.is_match(b"a\nc\n") && !re.is_match(b"x\na.c"));
+        assert!(
+            holds(&op("rx", r"exec.*xp_cmdshell"), "exec\nfoo\nxp_cmdshell"),
+            "the operator is built the same way"
+        );
+        // The literals a match starts with are read from the same pattern.
+        assert_eq!(prefix_literals(r"ab.*c"), Some(vec![b"ab".to_vec()]));
     }
 
     /// The prefilter's literals: what every match starts with, lower case; none for a regex a

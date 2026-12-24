@@ -35,10 +35,10 @@ use webfast_ngfw::plugin::{Engine, EngineState, Factory, Found};
 use webfast_ngfw::rule::Phase;
 
 /// The CRS release bundled.
-pub const CRS_VERSION: &str = "4.30.0";
+pub const CRS_VERSION: &str = "4.32.0";
 
 /// `tx.crs_setup_version` for it (the CRS refuses every request without one).
-const SETUP_VERSION: &str = "430";
+const SETUP_VERSION: &str = "4320";
 
 /// The engine as webfast's composition registers it (`webfast_ngfw::plugin::register`).
 pub struct Crs;
@@ -163,6 +163,18 @@ impl CrsEngine {
             ) {
                 bail!("tx.{key}: set by the engine (paranoia, detection_paranoia)");
             }
+            // Since CRS 4.31 the entries of these two lists are wrapped in pipes (`|GET| |HEAD|`),
+            // and its rules (911100, 920430) look for `|GET|` in them: a list written as before
+            // (`GET HEAD`) would have every request found. One without a pipe is read as the
+            // list it was written to be.
+            let text = if matches!(key.as_str(), "allowed_methods" | "allowed_http_versions") && !text.contains('|') {
+                text.split_whitespace()
+                    .map(|entry| format!("|{entry}|"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                text
+            };
             setup.insert(key, text.into_bytes());
         }
         let most = match setup.get("max_num_args") {
