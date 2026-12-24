@@ -1,0 +1,26 @@
+# Once a week, what no push would show: an advisory published since the last push for a crate in
+# Cargo.lock (cargo-deny, RustSec). The advisories and releases of the projects the modules are
+# built on, and of the OWASP CRS the CRS engine bundles, are watched from webfast's repository
+# (its scripts/security-watch.sh and docs/security.md, "What is watched").
+#
+# A job that fails is the news: GitHub writes to whoever last changed this schedule. A schedule
+# runs on the default branch alone, and GitHub turns it off after 60 days without a commit
+# there: "Run workflow" starts it by hand, on any branch.
+name: Watch
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories

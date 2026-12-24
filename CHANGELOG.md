@@ -28,7 +28,8 @@ server was read against the attacks a web server meets (webfast's docs/security.
   someone else's. A leading `//` or `/\` goes back as one `/`, as webfast's own redirects do.
 - Libraries: the core as of webfast 0.1.14 (with it `h3` 0.0.9, `brotli` 9, `serde-saphyr` 3,
   `walkdir` 3), `tokio` 1.55, `zstd` 0.14.6, `maxminddb` 0.34.1, and the newest compatible
-  versions of the rest.
+  versions of the rest. A weekly job (`.github/workflows/watch.yml`) runs cargo-deny's
+  advisories, so that one published between two pushes is seen.
 
 Worth knowing:
 
