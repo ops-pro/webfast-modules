@@ -281,7 +281,10 @@ impl Challenge {
                 let cookie = self.keys.make_cookie(&data, ip, user_agent(parts));
                 let mut response = Response::new(webfast_core::body::empty());
                 *response.status_mut() = StatusCode::FOUND;
+                // Back to where the request was, on this site: a path written to be read as
+                // another host (`//evil.example/`, `/\evil.example/`) goes back as a path.
                 let target = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
+                let target = webfast_core::handler::same_site_location(target.to_string());
                 if let Ok(location) = HeaderValue::from_bytes(target.as_bytes()) {
                     response.headers_mut().insert(header::LOCATION, location);
                 }
@@ -662,6 +665,20 @@ mod tests {
         assert_eq!(response.status(), StatusCode::FOUND);
         assert_eq!(response.headers()[header::LOCATION], "/shop?x=1");
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        // A path a browser would read as another host goes back as a path of this one.
+        for (path, back) in [
+            ("//evil.example/", "/evil.example/"),
+            ("//evil.example/a?b=//c", "/evil.example/a?b=//c"),
+            ("/\\evil.example/x", "/evil.example/x"),
+            ("///evil.example", "/evil.example"),
+            ("/a//b", "/a//b"),
+        ] {
+            let Ok(uri) = path.parse::<http::Uri>() else { continue };
+            let mut req = parts("GET", "/", &[("user-agent", "Mozilla/5.0")]);
+            req.uri = uri;
+            let response = this.ask(&conn(), &req, ip, &asking);
+            assert_eq!(response.headers()[header::LOCATION], back, "{path}");
+        }
         let cookie = cookie_of(&response);
         let again = parts(
             "GET",

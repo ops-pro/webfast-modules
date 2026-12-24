@@ -22,6 +22,10 @@ server was read against the attacks a web server meets (webfast's docs/security.
   rules the engine does not load, 88 expect Apache httpd's own answer or the text of
   ModSecurity's log line, each listed with its reason), and 5297 of the 5300 that can be run in
   process, the three left being httpd's answers, as before.
+- **The challenge's redirect could lead off the site.** At level `cookie` a GET is answered
+  with a redirect back to its own path, and `GET //evil.example/` got `Location:
+  //evil.example/`, which a browser reads as another host: a link to the site that ends on
+  someone else's. A leading `//` or `/\` goes back as one `/`, as webfast's own redirects do.
 - Libraries: the core as of webfast 0.1.14 (with it `h3` 0.0.9, `brotli` 9, `serde-saphyr` 3,
   `walkdir` 3), `tokio` 1.55, `zstd` 0.14.6, `maxminddb` 0.34.1, and the newest compatible
   versions of the rest.
