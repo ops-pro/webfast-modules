@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.8 — 2026-12-24
 
 The OWASP CRS at 4.32.0, which closes ten advisories of its own, and two things found when the
 server was read against the attacks a web server meets (webfast's docs/security.md).

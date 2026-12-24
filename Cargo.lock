@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "webfast-challenge"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "webfast-ngfw"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -1637,7 +1637,7 @@ dependencies = [
 
 [[package]]
 name = "webfast-ngfw-crs"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "aho-corasick",
  "anyhow",
